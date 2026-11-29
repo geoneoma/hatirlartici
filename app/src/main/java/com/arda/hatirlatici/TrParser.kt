@@ -46,6 +46,7 @@ object TrParser {
 
     private val colonRe = Regex("^(\\d{1,2}):(\\d{2})(?:'?[a-zçğıöşü]{0,3})?$")
     private val suffixRe = Regex("^(\\d{1,2})'?(da|de|ta|te|ya|ye|a|e)$")
+    private val dotRe = Regex("^(\\d{1,2})\\.(\\d{2})'?(da|de|ta|te|ya|ye|a|e)?$")
 
     private fun weekdayOf(t: String): Int? {
         for ((name, v) in weekdays) {
@@ -72,9 +73,12 @@ object TrParser {
         return null
     }
 
-    private fun wordHour(t: String): Int? {
+    private fun wordHour(t: String, needSuffix: Boolean = false): Int? {
         for ((w, v) in units + tens) {
-            if (t.startsWith(w) && t.substring(w.length).trimStart('\'') in suffixes) return v
+            if (needSuffix && w == "on") continue // "ona/onu" ile karışmasın
+            if (!t.startsWith(w)) continue
+            val rest = t.substring(w.length).trimStart('\'')
+            if (rest in suffixes && (!needSuffix || rest.isNotEmpty())) return v
         }
         return null
     }
@@ -88,6 +92,9 @@ object TrParser {
         val used = BooleanArray(n)
         // "geri sayım" geçiyor mu? ("25 dakika geri sayım", "geri sayım sınav 15 ocak")
         val cd = (0 until n).any { k -> t[k] == "geri" && k + 1 < n && t[k + 1].startsWith("sayım") }
+        val hasPart = t.any {
+            it.startsWith("sabah") || it.startsWith("öğle") || it.startsWith("akşam") || it.startsWith("gece")
+        }
 
         var relMs: Long? = null
         var dayOffset: Int? = null
@@ -200,8 +207,9 @@ object TrParser {
                         used.fill(true, i, j + 1); i = j + 1; continue
                     }
                 }
-                if (j < n && t[j].startsWith("buçuk") && num.first in 1..23) {
+                if (j < n && t[j].startsWith("buçu") && num.first in 1..23) {
                     hour = num.first; minute = 30
+                    if (prevSaat) used[i - 1] = true
                     used.fill(true, i, j + 1); i = j + 1; continue
                 }
                 if (prevSaat && num.first in 0..23) {
@@ -222,6 +230,18 @@ object TrParser {
                     i++; continue
                 }
             }
+            val dm2 = dotRe.find(w)
+            if (dm2 != null) {
+                val h = dm2.groupValues[1].toInt()
+                val m = dm2.groupValues[2].toInt()
+                val hasSuffix = dm2.groupValues[3].isNotEmpty()
+                // "15.12" gibi tarihlerle karışmasın: ek, "saat" ya da gün bölümü olmalı
+                if (h in 0..23 && m in 0..59 && (hasSuffix || prevSaat || hasPart)) {
+                    hour = h; minute = m
+                    used[i] = true; if (prevSaat) used[i - 1] = true
+                    i++; continue
+                }
+            }
             val sm = suffixRe.find(w)
             if (sm != null) {
                 val h = sm.groupValues[1].toInt()
@@ -231,8 +251,8 @@ object TrParser {
                     i++; continue
                 }
             }
-            if (prevSaat) {
-                val h = wordHour(w)
+            if (prevSaat || hasPart) {
+                val h = wordHour(w, !prevSaat)
                 if (h != null) {
                     hour = h
                     used[i] = true; used[i - 1] = true
